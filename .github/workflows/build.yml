@@ -1,0 +1,135 @@
+name: Build TYFZA1 2.5G FPGA
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/build.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  UPSTREAM_URL: https://github.com/lyq1996/rtl9617c-openwrt.git
+  UPSTREAM_COMMIT: ed2ec35c175349855fcbc201277cc93db1184c58
+  OPENWRT_PROFILE: tianyi_tyfza1_2p5g
+
+jobs:
+  firmware:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+
+    steps:
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bison ca-certificates clang-18 clang-tools-18 \
+            device-tree-compiler flex g++ gawk gcc-multilib gettext git jq \
+            libelf-dev libncurses-dev libssl-dev libzstd-dev lld-18 llvm-18 \
+            ninja-build patch pkgconf python3 python3-dev python3-pyelftools \
+            python3-setuptools rsync swig unzip wget xsltproc zlib1g-dev zstd
+          echo "/usr/lib/llvm-18/bin" >> "$GITHUB_PATH"
+          df -h "$GITHUB_WORKSPACE"
+
+      - name: Fetch the pinned OpenWrt source
+        shell: bash
+        run: |
+          git init source
+          git -C source fetch --depth 1 "$UPSTREAM_URL" "$UPSTREAM_COMMIT"
+          git -C source checkout --detach FETCH_HEAD
+          test "$(git -C source rev-parse HEAD)" = "$UPSTREAM_COMMIT"
+
+      - name: Select the TYFZA1 FPGA profile
+        working-directory: source
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/taurus-logs"
+          ./scripts/feeds update -a 2>&1 | tee "$RUNNER_TEMP/taurus-logs/feeds-update.log"
+          ./scripts/feeds install -a 2>&1 | tee "$RUNNER_TEMP/taurus-logs/feeds-install.log"
+          cat > .config <<'CONFIG'
+          CONFIG_TARGET_taurus=y
+          CONFIG_TARGET_taurus_generic=y
+          CONFIG_TARGET_taurus_generic_DEVICE_tianyi_tyfza1_2p5g=y
+          CONFIG_TARGET_ROOTFS_SQUASHFS=y
+          CONFIG_TARGET_ROOTFS_INITRAMFS=y
+          CONFIG_JSON_OVERVIEW_IMAGE_INFO=y
+          CONFIG_DEVEL=y
+          CONFIG_AUTOREMOVE=y
+          CONFIG
+          make defconfig
+          grep -Fx "CONFIG_TARGET_taurus_generic_DEVICE_$OPENWRT_PROFILE=y" .config
+          grep -Fx 'CONFIG_PACKAGE_dropbear=y' .config
+          grep -Fx 'CONFIG_PACKAGE_rtl9617c-pon-control=y' .config
+          ./scripts/diffconfig.sh
+
+      - name: Download sources
+        working-directory: source
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/taurus-logs/download.log"
+          for attempt in 1 2 3; do
+            if make -j8 download V=s > "$log" 2>&1; then
+              tail -n 20 "$log"
+              exit 0
+            fi
+            tail -n 80 "$log"
+          done
+          exit 1
+
+      - name: Compile the firmware
+        working-directory: source
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/taurus-logs/build.log"
+          if ! make -j"$(nproc)" V=s > "$log" 2>&1; then
+            tail -n 120 "$log"
+            exit 1
+          fi
+          tail -n 50 "$log"
+          df -h "$GITHUB_WORKSPACE"
+
+      - name: Verify and collect the images
+        working-directory: source
+        shell: bash
+        run: |
+          shopt -s nullglob
+          image_dir=bin/targets/taurus/generic
+          recovery=("$image_dir"/*-"$OPENWRT_PROFILE"-initramfs-recovery.itb)
+          sysupgrade=("$image_dir"/*-"$OPENWRT_PROFILE"-squashfs-sysupgrade.itb)
+          test "${#recovery[@]}" = 1
+          test "${#sysupgrade[@]}" = 1
+          jq -e --arg profile "$OPENWRT_PROFILE" \
+            '.profiles[$profile].supported_devices | index("tianyi,tyfza1-2p5g") != null' \
+            "$image_dir/profiles.json"
+          fdtget -l "${sysupgrade[0]}" /configurations
+          fdtget -l "${recovery[0]}" /configurations
+
+          output="$GITHUB_WORKSPACE/firmware"
+          mkdir -p "$output"
+          cp "${recovery[0]}" "${sysupgrade[0]}" "$image_dir/profiles.json" "$output/"
+          git rev-parse HEAD > "$output/SOURCE_COMMIT"
+          ./scripts/diffconfig.sh > "$output/config.buildinfo"
+          (
+            cd "$output"
+            sha256sum ./*.itb profiles.json SOURCE_COMMIT config.buildinfo > SHA256SUMS
+            sha256sum -c SHA256SUMS
+          )
+
+      - name: Upload firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: openwrt-tyfza1-2p5g-fpga-ed2ec35
+          path: firmware/
+          if-no-files-found: error
+
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: taurus-build-logs
+          path: ${{ runner.temp }}/taurus-logs/
+          if-no-files-found: ignore
