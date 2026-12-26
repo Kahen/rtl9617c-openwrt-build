@@ -65,11 +65,12 @@ jobs:
           CONFIG_JSON_OVERVIEW_IMAGE_INFO=y
           CONFIG_DEVEL=y
           CONFIG_AUTOREMOVE=y
-          CONFIG_USE_RUST_TOOLCHAIN=y
-          CONFIG_USE_RUST_HOST=y
+          CONFIG_RUST_TOOLCHAINOPTS=y
+          CONFIG_RUST_TOOLCHAIN_HOST=y
           CONFIG
           printf 'CONFIG_RUST_TOOLCHAIN_HOST_PATH="%s"\n' "$rust_sysroot" >> .config
           make defconfig
+          grep -Fx 'CONFIG_RUST_TOOLCHAIN_HOST=y' .config
           grep -Fx 'CONFIG_USE_RUST_HOST=y' .config
           grep -Fx "CONFIG_RUST_TOOLCHAIN_HOST_PATH=\"$rust_sysroot\"" .config
           grep -Fx "CONFIG_TARGET_taurus_generic_DEVICE_$OPENWRT_PROFILE=y" .config
