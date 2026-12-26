@@ -50,6 +50,12 @@ jobs:
           mkdir -p "$RUNNER_TEMP/taurus-logs"
           ./scripts/feeds update -a 2>&1 | tee "$RUNNER_TEMP/taurus-logs/feeds-update.log"
           ./scripts/feeds install -a 2>&1 | tee "$RUNNER_TEMP/taurus-logs/feeds-install.log"
+          rust_version="$(sed -n 's/^RUST_VERSION:=//p' include/rust-values.mk)"
+          test "$rust_version" = 1.99.1
+          rustup toolchain install "$rust_version" --profile minimal --target aarch64-unknown-linux-musl
+          rust_sysroot="$(rustup run "$rust_version" rustc --print sysroot)"
+          rust_target_lib="$(rustup run "$rust_version" rustc --print target-libdir --target aarch64-unknown-linux-musl)"
+          compgen -G "$rust_target_lib/libcore-*.rlib" > /dev/null
           cat > .config <<'CONFIG'
           CONFIG_TARGET_taurus=y
           CONFIG_TARGET_taurus_generic=y
@@ -59,8 +65,13 @@ jobs:
           CONFIG_JSON_OVERVIEW_IMAGE_INFO=y
           CONFIG_DEVEL=y
           CONFIG_AUTOREMOVE=y
+          CONFIG_USE_RUST_TOOLCHAIN=y
+          CONFIG_USE_RUST_HOST=y
           CONFIG
+          printf 'CONFIG_RUST_TOOLCHAIN_HOST_PATH="%s"\n' "$rust_sysroot" >> .config
           make defconfig
+          grep -Fx 'CONFIG_USE_RUST_HOST=y' .config
+          grep -Fx "CONFIG_RUST_TOOLCHAIN_HOST_PATH=\"$rust_sysroot\"" .config
           grep -Fx "CONFIG_TARGET_taurus_generic_DEVICE_$OPENWRT_PROFILE=y" .config
           grep -Fx 'CONFIG_PACKAGE_dropbear=y' .config
           grep -Fx 'CONFIG_PACKAGE_rtl9617c-pon-control=y' .config
